@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { useTransferStore } from '@/stores/transferStore';
 import { useAuthStore } from '@/stores/authStore';
+import { getSessionKey, WS_KEY_PREFIX } from '@/lib/sessionKey';
 import type { WsEvent } from '@web-ftp-client/shared';
 
 export function useWebSocket() {
@@ -13,7 +14,9 @@ export function useWebSocket() {
     function connect() {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${protocol}//${window.location.host}/ws`;
-      const ws = new WebSocket(url);
+      // a page cannot set headers on a WebSocket: the session key goes as subprotocol
+      const key = getSessionKey();
+      const ws = key ? new WebSocket(url, [`${WS_KEY_PREFIX}${key}`]) : new WebSocket(url);
 
       ws.onopen = () => {
         retriesRef.current = 0;

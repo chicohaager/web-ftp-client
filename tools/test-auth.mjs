@@ -47,18 +47,27 @@ async function stop() {
 async function call(method, url, { body, cookie, headers = {} } = {}) {
   const res = await fetch(BASE + url, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}), ...headers },
+    headers: { 'Content-Type': 'application/json', ...sessionHeaders(cookie), ...headers },
     body: body ? JSON.stringify(body) : undefined,
   });
   let json = null;
   try { json = await res.json(); } catch { /* not json */ }
   return { status: res.status, json, setCookie: res.headers.get('set-cookie') || '', headers: res.headers };
 }
-const cookieOf = (setCookie) => setCookie.split(';')[0];
+// a session = the cookie plus the key the sign-in answer hands to the page (kept in localStorage, which is per
+// origin including the port — cookies are not); a plain string is a cookie alone
+const cookieOf = (r) => ({ cookie: r.setCookie.split(';')[0], key: r.json?.data?.sessionKey });
+function sessionHeaders(s) {
+  if (!s) return {};
+  if (typeof s === 'string') return { Cookie: s };
+  return { Cookie: s.cookie, ...(s.key ? { 'X-WFC-Key': s.key } : {}) };
+}
+// the browser cannot set headers on a WebSocket: the key travels as subprotocol
+const wsSession = (s) => ({ headers: { Origin: BASE, Cookie: s.cookie }, protocols: s.key ? [`wfc-key.${s.key}`] : [] });
 
-function wsOpen(headers) {
+function wsOpen(headers, protocols = []) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers });
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, protocols, { headers });
     ws.on('open', () => { ws.close(); resolve('open'); });
     ws.on('unexpected-response', (_req, res) => resolve(res.statusCode));
     ws.on('error', () => resolve('error'));
@@ -95,7 +104,7 @@ try {
   check(r.status === 200, 'setup with the code → account created', `(got ${r.status} ${JSON.stringify(r.json)})`);
   check(/HttpOnly/i.test(r.setCookie) && /SameSite=Strict/i.test(r.setCookie), 'session cookie HttpOnly, SameSite=Strict', r.setCookie.replace(/=[^;]+/, '=…'));
   check(!fs.existsSync(codeFile), 'setup code file removed');
-  const firstCookie = cookieOf(r.setCookie);
+  const firstCookie = cookieOf(r);
   r = await call('POST', '/api/auth/setup', { headers: ORIGIN, body: { username: 'evil', password: 'another long password', setupCode: code } });
   check(r.status === 409, 'second setup → 409', `(got ${r.status})`);
   check(!proc.log.includes('correct horse battery'), 'password never in the log');
@@ -107,10 +116,20 @@ try {
   check(r.status === 403, 'change from another origin, with session → 403', `(got ${r.status})`);
   r = await call('POST', '/api/connections', { cookie: firstCookie, headers: { Origin: 'http://127.0.0.1:8080' }, body: { name: 'x', host: 'h', port: 21, protocol: 'ftp', username: 'u', password: 'p' } });
   check(r.status === 403, 'change from another port of the same host → 403', `(got ${r.status})`);
-  check(await wsOpen({ Origin: BASE, Cookie: firstCookie }) === 'open', 'WebSocket with session → open');
+  { const w = wsSession(firstCookie); check(await wsOpen(w.headers, w.protocols) === 'open', 'WebSocket with session → open'); }
+  // 2b another HTTPS service on another port of this host receives the cookie (cookies ignore ports) — but not the
+  // key in this origin's localStorage: the cookie alone opens nothing
+  check(typeof firstCookie.key === 'string' && firstCookie.key.length >= 32, 'sign-in answer carries a session key', `(got ${typeof firstCookie.key})`);
+  r = await call('GET', '/api/connections', { cookie: firstCookie.cookie });
+  check(r.status === 401 && r.headers.get('x-signed-out') === '1', 'cookie alone (as another port\'s service gets it) → 401', `(got ${r.status})`);
+  r = await call('GET', '/api/connections', { cookie: firstCookie.cookie, headers: { 'X-WFC-Key': 'x'.repeat(43) } });
+  check(r.status === 401, 'cookie with a wrong key → 401', `(got ${r.status})`);
+  check(await wsOpen({ Origin: BASE, Cookie: firstCookie.cookie }) === 401, 'WebSocket with the cookie alone → 401');
+  r = await call('GET', '/api/auth/status', { cookie: firstCookie.cookie });
+  check(r.json?.data?.signedIn === false, 'status with the cookie alone: not signed in');
   r = await call('POST', '/api/remote/transfers/nope/retry', { cookie: firstCookie, headers: ORIGIN });
   check(r.status === 401 && !r.headers.get('x-signed-out'), 'retry without a connection: 401 but no X-Signed-Out (stays signed in)', `(got ${r.status}, header ${r.headers.get('x-signed-out')})`);
-  check(await wsOpen({ Origin: 'http://evil.example', Cookie: firstCookie }) === 403, 'WebSocket from another origin → 403');
+  { const w = wsSession(firstCookie); check(await wsOpen({ ...w.headers, Origin: 'http://evil.example' }, w.protocols) === 403, 'WebSocket from another origin → 403'); }
 
   // 3 failed sign-ins are throttled
   for (let i = 0; i < 5; i++) await call('POST', '/api/auth/login', { headers: ORIGIN, body: { username: 'admin', password: 'wrong password ' + i } });
@@ -130,11 +149,12 @@ try {
   check(r.status === 401 && r.json?.error === 'Wrong user name or password', 'unknown user → same 401 text');
   r = await call('POST', '/api/auth/login', { headers: ORIGIN, body: { username: ' ADMIN ', password: 'correct horse battery' } });
   check(r.status === 200 && r.json?.data?.username === 'admin', 'sign in with the user name in other case and with spaces → 200, answers the stored name', `(got ${r.status} ${r.json?.data?.username})`);
-  const secondCookie = cookieOf(r.setCookie);
+  const secondCookie = cookieOf(r);
 
   // 5 sign-out ends only that session — and closes its open WebSocket
   const closed = new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Origin: BASE, Cookie: secondCookie } });
+    const w = wsSession(secondCookie);
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, w.protocols, { headers: w.headers });
     ws.on('close', (code) => resolve(code));
     ws.on('error', (e) => resolve(`error: ${e.message}`));
     ws.on('open', async () => { await call('POST', '/api/auth/logout', { cookie: secondCookie, headers: ORIGIN }); });
@@ -151,10 +171,10 @@ try {
   r = await call('POST', '/api/auth/password', { cookie: firstCookie, headers: ORIGIN, body: { currentPassword: 'not it', newPassword: 'a brand new password' } });
   check(r.status === 403, 'password change with a wrong current password → 403', `(got ${r.status})`);
   r = await call('POST', '/api/auth/login', { headers: ORIGIN, body: { username: 'admin', password: 'correct horse battery' } });
-  const thirdCookie = cookieOf(r.setCookie);
+  const thirdCookie = cookieOf(r);
   r = await call('POST', '/api/auth/password', { cookie: firstCookie, headers: ORIGIN, body: { currentPassword: 'correct horse battery', newPassword: 'a brand new password' } });
   check(r.status === 200, 'password change → 200', `(got ${r.status})`);
-  const fourthCookie = cookieOf(r.setCookie);
+  const fourthCookie = cookieOf(r);
   r = await call('GET', '/api/connections', { cookie: thirdCookie });
   check(r.status === 401, 'password change signs out the other browsers', `(got ${r.status})`);
   r = await call('GET', '/api/connections', { cookie: fourthCookie });
@@ -166,7 +186,8 @@ try {
   const dump = fs.readFileSync(path.join(appData, 'ftp-client.db')).toString('latin1') +
     (fs.existsSync(path.join(appData, 'ftp-client.db-wal')) ? fs.readFileSync(path.join(appData, 'ftp-client.db-wal')).toString('latin1') : '');
   check(!dump.includes('a brand new password') && dump.includes('scrypt$'), 'database: scrypt hash, no password');
-  check(!dump.includes(fourthCookie.split('=')[1]), 'database: no session token in clear');
+  check(!dump.includes(fourthCookie.cookie.split('=')[1]), 'database: no session token in clear');
+  check(!dump.includes(fourthCookie.key), 'database: no session key in clear');
 
   // 8 forgotten password: reset-account removes account and sessions, keeps saved connections
   r = await call('POST', '/api/connections', { cookie: fourthCookie, headers: ORIGIN, body: { name: 'keep me', host: 'h', port: 21, protocol: 'ftp', username: 'u', password: 'p' } });
@@ -183,7 +204,7 @@ try {
   const code2 = fs.readFileSync(codeFile, 'utf8').trim();
   check(code2 && code2 !== code, 'after reset: a new setup code');
   r = await call('POST', '/api/auth/setup', { headers: ORIGIN, body: { username: 'Jörg', password: 'another long password', setupCode: code2 } });
-  const fifthCookie = cookieOf(r.setCookie);
+  const fifthCookie = cookieOf(r);
   r = await call('POST', '/api/auth/login', { headers: ORIGIN, body: { username: 'JÖRG', password: 'another long password' } });
   check(r.status === 200 && r.json?.data?.username === 'Jörg', 'user name beyond ASCII in other case (JÖRG for Jörg) → 200', `(got ${r.status})`);
   r = await call('GET', '/api/connections', { cookie: fifthCookie });

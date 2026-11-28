@@ -62,12 +62,14 @@ install -m 755 "${REPO_ROOT}/zpkg/${NAME}-cli.sh" "${RAW_DIR}/usr/bin/${NAME}"
 # Folder check run by the CLI before it touches /DATA/AppData/${NAME} (lintux-modkit appdata-guard.sh,
 # copied into sysext/ — tools/test-appdata-guard.sh compares it with lintux-modkit's)
 install -D -m 0644 "${REPO_ROOT}/sysext/appdata-guard.sh" "${RAW_DIR}/usr/libexec/${NAME}/appdata-guard.sh"
+# Moves the encryption key out of the data folder before compose up (tools/test-key-migrate.sh)
+install -D -m 0644 "${REPO_ROOT}/zpkg/encryption-key.sh" "${RAW_DIR}/usr/libexec/${NAME}/encryption-key.sh"
 cp "${REPO_ROOT}/zpkg/${NAME}.service" "${RAW_DIR}/usr/lib/systemd/system/${NAME}.service"
 
 # 5. Compose source bundle (what 'web-ftp-client install' copies to /DATA/AppData/...)
 echo "==> Staging compose source bundle"
 SRC_STAGE="${RAW_DIR}/usr/lib/${NAME}"
-cp "${REPO_ROOT}/docker-compose.yml" "${REPO_ROOT}/Dockerfile" "${REPO_ROOT}/.dockerignore" "${SRC_STAGE}/"
+cp "${REPO_ROOT}/docker-compose.yml" "${REPO_ROOT}/zpkg/compose.key.yml" "${REPO_ROOT}/Dockerfile" "${REPO_ROOT}/.dockerignore" "${SRC_STAGE}/"
 cp "${REPO_ROOT}/package.json" "${REPO_ROOT}/pnpm-lock.yaml" "${REPO_ROOT}/pnpm-workspace.yaml" "${SRC_STAGE}/"
 cp "${REPO_ROOT}/README.md" "${REPO_ROOT}/LICENSE" "${REPO_ROOT}/icon.svg" "${SRC_STAGE}/"
 

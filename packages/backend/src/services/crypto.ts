@@ -20,7 +20,30 @@ function getKey(): Buffer {
     return encryptionKey;
   }
 
-  // Auto-generate and persist a key
+  // ENCRYPTION_KEY_FILE: the key lives outside the data folder (ZimaOS module: /etc/web-ftp-client/encryption-key on
+  // the host, mounted read-only). APP_DATA is /DATA/AppData/web-ftp-client — a share, and part of every backup of
+  // /DATA — so a key there hands out every saved password with the database next to it. A missing or broken file
+  // stops the start: a fresh key would make every saved password unreadable.
+  const keyFileEnv = process.env.ENCRYPTION_KEY_FILE;
+  if (keyFileEnv) {
+    let content: string;
+    try {
+      content = fs.readFileSync(keyFileEnv, 'utf-8').trim();
+    } catch (err) {
+      throw new Error(`ENCRYPTION_KEY_FILE ${keyFileEnv} cannot be read (${(err as NodeJS.ErrnoException).code})`);
+    }
+    if (!/^[0-9a-f]{64}$/i.test(content)) {
+      throw new Error(`ENCRYPTION_KEY_FILE ${keyFileEnv} does not hold a key (64 hex characters)`);
+    }
+    const left = path.join(appData, '.encryption-key');
+    if (fs.existsSync(left)) {
+      console.error(`[CRYPTO] ${left} is still there although the key comes from ${keyFileEnv} — remove it (sudo web-ftp-client install moves it)`);
+    }
+    encryptionKey = Buffer.from(content, 'hex');
+    return encryptionKey;
+  }
+
+  // Auto-generate and persist a key (plain docker compose installs)
   const keyFile = path.join(appData, '.encryption-key');
 
   if (fs.existsSync(keyFile)) {
@@ -36,6 +59,11 @@ function getKey(): Buffer {
   }
 
   return encryptionKey;
+}
+
+// At start-up, so a missing or broken key stops the app at once instead of at the first saved connection.
+export function loadKey(): void {
+  getKey();
 }
 
 export function encrypt(text: string): string {

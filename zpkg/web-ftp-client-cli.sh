@@ -7,6 +7,10 @@ APP_NAME="web-ftp-client"
 APP_DIR="/DATA/AppData/${APP_NAME}"
 SRC_DIR="/usr/lib/${APP_NAME}"
 COMPOSE="${SRC_DIR}/docker-compose.yml"
+# the encryption key outside the data folder (zpkg/encryption-key.sh, compose.key.yml)
+COMPOSE_KEY="${SRC_DIR}/compose.key.yml"
+KEY_FILE="/etc/${APP_NAME}/encryption-key"
+KEY_TOOL="/usr/libexec/${APP_NAME}/encryption-key.sh"
 # uid/gid of the "node" user in node:20-alpine — the container runs as it and writes its database to /app/data
 DATA_UID=1000
 
@@ -47,10 +51,13 @@ prepare_data() {
   fi
   APPDATA_GUARD_UID="${DATA_UID}" APPDATA_GUARD_PATH_UID=0 /bin/sh "${GUARD}" --no-create "${APP_DIR}" \
     || { echo "Refusing to use ${APP_DIR} (see the message above)." >&2; exit 1; }
+  # after the folder check: an old key in APP_DIR moves to KEY_FILE (removed there only once the copy is the same)
+  /bin/sh "${KEY_TOOL}" "${APP_DIR}/.encryption-key" "${KEY_FILE}" "${DATA_UID}" \
+    || { echo "Encryption key not ready (see the message above); not starting." >&2; exit 1; }
 }
 
 compose() {
-  docker compose -f "${COMPOSE}" --project-directory "${SRC_DIR}" "$@"
+  docker compose -f "${COMPOSE}" -f "${COMPOSE_KEY}" --project-directory "${SRC_DIR}" "$@"
 }
 
 case "${1:-help}" in
