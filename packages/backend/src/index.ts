@@ -141,7 +141,7 @@ setupTransferWs(wss);
 prepareSetup();
 
 const started = () => {
-  console.log(`Web FTP Client v0.2.0`);
+  console.log(`Web FTP Client v0.3.0`);
   console.log(`Running on ${tls ? 'https' : 'http'}://localhost:${PORT}`);
   console.log(`Data directory: ${DATA_DIR}`);
   if (tls) console.log(`TLS certificate SHA-256 ${tls.fingerprint}${tls.selfSigned ? ' (self-signed: compare it with the browser warning)' : ''}`);

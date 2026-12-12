@@ -1,6 +1,6 @@
 {
   "name": "@web-ftp-client/backend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -16,7 +16,7 @@
     "better-sqlite3": "^12.11.1",
     "express": "^4.22.3",
     "ssh2-sftp-client": "^11.0.0",
-    "ws": "^8.22.0"
+    "ws": "^8.23.2"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
