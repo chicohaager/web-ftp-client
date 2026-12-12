@@ -9,7 +9,8 @@ import { filesRouter } from './routes/files.js';
 import { remoteRouter } from './routes/remote.js';
 import { setupTransferWs } from './ws/transfer-ws.js';
 import { tlsEnabled, loadTls, listenMixed, plainHandler } from './services/tls.js';
-import { requireAuth, sessionUser, sameOrigin, prepareSetup, status, setup, login, logout, changePassword, setProxyTrust } from './services/auth.js';
+import { loadKey } from './services/crypto.js';
+import { requireAuth, sessionUser, sameOrigin, prepareSetup, status, setup, login, logout, changePassword, setProxyTrust, keyProtocol } from './services/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,6 +28,14 @@ const APP_DATA = process.env.APP_DATA || path.join(__dirname, '..', 'data');
 // Publish the resolved value so there is exactly one source of truth.
 process.env.APP_DATA = APP_DATA;
 
+// The encryption key first: without it no saved connection can be read (services/crypto.ts).
+try {
+  loadKey();
+} catch (err) {
+  console.error(`Encryption key: ${(err as Error).message}`);
+  process.exit(1);
+}
+
 // HTTPS unless TLS=off (services/tls.ts); the WebSocket runs on the same server.
 const tls = tlsEnabled() ? loadTls(APP_DATA) : null;
 const server = tls ? https.createServer({ key: tls.key, cert: tls.cert }, app) : createServer(app);
@@ -35,6 +44,7 @@ const server = tls ? https.createServer({ key: tls.key, cert: tls.cert }, app) :
 const wss = new WebSocketServer({
   server,
   path: '/ws',
+  handleProtocols: keyProtocol,
   verifyClient: (info, done) => {
     if (!sameOrigin(info.req)) return done(false, 403, 'Forbidden');
     if (!sessionUser(info.req)) return done(false, 401, 'Unauthorized');
@@ -131,7 +141,7 @@ setupTransferWs(wss);
 prepareSetup();
 
 const started = () => {
-  console.log(`Web FTP Client v0.2.0`);
+  console.log(`Web FTP Client v0.3.0`);
   console.log(`Running on ${tls ? 'https' : 'http'}://localhost:${PORT}`);
   console.log(`Data directory: ${DATA_DIR}`);
   if (tls) console.log(`TLS certificate SHA-256 ${tls.fingerprint}${tls.selfSigned ? ' (self-signed: compare it with the browser warning)' : ''}`);

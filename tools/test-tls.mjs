@@ -158,16 +158,18 @@ try {
   r = await req('http', 'GET', '/api/connections');
   check(r.status === 308 && !r.body.includes('ok'), 'HTTP API → 308, no data');
 
-  // 4 setup over HTTPS: Secure cookie, wss with that cookie
+  // 4 setup over HTTPS: Secure cookie, wss with that cookie and the session key (subprotocol, tools/test-auth.mjs)
   const code = fs.readFileSync(path.join(appData, 'setup-code'), 'utf8').trim();
   r = await req('https', 'POST', '/api/auth/setup', { headers: { Origin: `https://127.0.0.1:${PORT}` }, body: { username: 'admin', password: 'a long test password', setupCode: code } });
   const setCookie = [].concat(r.headers['set-cookie'] || []).join(';');
   check(r.status === 200 && /;\s*Secure/i.test(setCookie) && /HttpOnly/i.test(setCookie), 'setup over HTTPS: cookie Secure + HttpOnly', `(got ${r.status})`);
   const cookie = setCookie.split(';')[0];
+  let sessionKey = '';
+  try { sessionKey = JSON.parse(r.body).data.sessionKey || ''; } catch { /* checked by the WebSocket below */ }
   r = await req('https', 'POST', '/api/auth/logout', { headers: { Origin: `http://127.0.0.1:${PORT}`, Cookie: cookie } });
   check(r.status === 403, 'over HTTPS a page from http://<same host:port> is another origin → 403', `(got ${r.status})`);
   const wss = await new Promise((resolve) => {
-    const ws = new WebSocket(`wss://127.0.0.1:${PORT}/ws`, { headers: { Cookie: cookie, Origin: `https://127.0.0.1:${PORT}` }, rejectUnauthorized: false });
+    const ws = new WebSocket(`wss://127.0.0.1:${PORT}/ws`, [`wfc-key.${sessionKey}`], { headers: { Cookie: cookie, Origin: `https://127.0.0.1:${PORT}` }, rejectUnauthorized: false });
     ws.on('open', () => { ws.close(); resolve('open'); });
     ws.on('unexpected-response', (_q, res) => resolve(res.statusCode));
     ws.on('error', (e) => resolve(`error ${e.message}`));

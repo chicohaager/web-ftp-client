@@ -13,7 +13,7 @@ bad() { echo "FAIL $1"; F=$((F + 1)); }
 C=zpkg/web-ftp-client-cli.sh
 
 # 1 root never reads from APP_DIR: every compose call goes through compose() with the image's compose file
-if grep -q '^  docker compose -f "${COMPOSE}" --project-directory "${SRC_DIR}" "$@"$' "$C" && grep -q '^COMPOSE="${SRC_DIR}/docker-compose.yml"$' "$C"; then ok "compose runs from the module image (SRC_DIR)"; else bad "compose() does not use the image's compose file"; fi
+if grep -q '^  docker compose -f "${COMPOSE}" -f "${COMPOSE_KEY}" --project-directory "${SRC_DIR}" "$@"$' "$C" && grep -q '^COMPOSE="${SRC_DIR}/docker-compose.yml"$' "$C"; then ok "compose runs from the module image (SRC_DIR)"; else bad "compose() does not use the image's compose file"; fi
 # reads or runs something from APP_DIR: cd into it, a file in it as -f/--env-file/source/cat/< argument
 # (a test for existence, [ -e ... ], and a message naming the path read nothing)
 n=$(grep -cE 'cd "\$\{APP_DIR\}"|(-f|--env-file|source|\.|cat|<) +"?\$\{APP_DIR\}/' "$C")
@@ -45,20 +45,35 @@ if g "$T/AppData/web-ftp-client" | grep -q 'ist ein Symlink'; then ok "refuses a
 rm "$T/AppData/web-ftp-client" && mkdir -m 700 "$T/AppData/web-ftp-client"
 if APPDATA_GUARD_UID=4242 APPDATA_GUARD_PATH_UID=$U sh sysext/appdata-guard.sh "$T/AppData/web-ftp-client" 2>&1 | grep -q 'nicht root - verweigert'; then ok "refuses a folder of someone else"; else bad "foreign folder not refused"; fi
 # 5 the CLI itself, in a test folder: docker and chown are stand-ins that log their call
-mkdir -p "$T/bin" "$T/img" "$T/libexec" && cp sysext/appdata-guard.sh "$T/libexec/"
+mkdir -p "$T/bin" "$T/img" "$T/libexec" && cp sysext/appdata-guard.sh zpkg/encryption-key.sh "$T/libexec/"
 printf '#!/bin/sh\necho "docker $PWD $*" >> "%s/log"\n' "$T" > "$T/bin/docker"
 printf '#!/bin/sh\necho "chown $*" >> "%s/log"\n' "$T" > "$T/bin/chown"
 chmod +x "$T/bin/docker" "$T/bin/chown"
 rm -rf "$T/AppData" && mkdir "$T/AppData" && chmod 777 "$T/AppData"   # as on ZimaOS 1.8: 0777, no sticky bit
 sed -e "s|^APP_DIR=.*|APP_DIR=\"$T/AppData/web-ftp-client\"|" -e "s|^SRC_DIR=.*|SRC_DIR=\"$T/img\"|" \
     -e "s|^GUARD=.*|GUARD=\"$T/libexec/appdata-guard.sh\"|" -e "s|^DATA_UID=.*|DATA_UID=$U|" \
+    -e "s|^KEY_TOOL=.*|KEY_TOOL=\"$T/libexec/encryption-key.sh\"|" -e "s|^KEY_FILE=.*|KEY_FILE=\"$T/etc/web-ftp-client/encryption-key\"|" \
     -e "s|APPDATA_GUARD_PATH_UID=0|APPDATA_GUARD_PATH_UID=$U|" \
     -e "s|\"\$(stat -c %u \"\${parent}\")\" = 0|\"\$(stat -c %u \"\${parent}\")\" = $U|" "$C" > "$T/cli"
-[ "$(grep -c "$T" "$T/cli")" = 3 ] && [ "$(grep -c "= $U ]; then" "$T/cli")" = 1 ] || bad "test copy of the CLI: path substitution did not apply"
+[ "$(grep -c "$T" "$T/cli")" = 5 ] && [ "$(grep -c "= $U ]; then" "$T/cli")" = 1 ] || bad "test copy of the CLI: path substitution did not apply"
 cli() { : > "$T/log"; PATH="$T/bin:$PATH" bash "$T/cli" "$@" > "$T/out" 2>&1; }
 D="$T/AppData/web-ftp-client"
 if cli install && [ -d "$D" ] && [ "$(stat -c %a "$D")" = 700 ] && grep -q "^chown -h $U:$U $D$" "$T/log" && [ "$(stat -c %a "$T/AppData")" = 1777 ]; then ok "fresh install creates the data folder 700 for the container user"; else bad "fresh install: $(cat "$T/out" "$T/log")"; fi
-if grep -q "^docker .* compose -f $T/img/docker-compose.yml --project-directory $T/img up -d --build$" "$T/log"; then ok "install builds from the image folder"; else bad "install compose call: $(cat "$T/log")"; fi
+if grep -q "^docker .* compose -f $T/img/docker-compose.yml -f $T/img/compose.key.yml --project-directory $T/img up -d --build$" "$T/log"; then ok "install builds from the image folder, with the key override"; else bad "install compose call: $(cat "$T/log")"; fi
+K="$T/etc/web-ftp-client/encryption-key"
+if [ -f "$K" ] && [ "$(stat -c %a "$K")" = 400 ] && [ ! -e "$D/.encryption-key" ]; then ok "install makes the key outside the data folder (0400), none in it"; else bad "key file after install: $(ls -la "$K" "$D" 2>&1)"; fi
+# an update from v0.2.0, restart before install: the running container is the old one (no key mount), so the key
+# stays where that container reads it; moving it now would make the old app write a second, fresh key
+rm -f "$K"; printf '%s' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef > "$D/.encryption-key"
+if cli restart && [ ! -e "$K" ] && [ "$(cat "$D/.encryption-key")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ] && grep -q "compose -f $T/img/docker-compose.yml.* restart$" "$T/log"; then ok "restart before install: key left in the data folder for the old container"; else bad "restart moved the key: $(cat "$T/out") $(ls -la "$T/etc/web-ftp-client" 2>&1)"; fi
+if cli start && [ ! -e "$K" ] && [ -e "$D/.encryption-key" ]; then ok "start before install: key left in the data folder"; else bad "start moved the key: $(cat "$T/out")"; fi
+# install (compose up recreates the container with the key mount): the key moves out, the same bytes
+if cli install && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ] && [ ! -e "$D/.encryption-key" ]; then ok "update: old key moved out of the data folder"; else bad "key move on install: $(cat "$T/out")"; fi
+# two different keys: no start, nothing deleted
+printf '%s' fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 > "$D/.encryption-key"
+if ! cli install && ! grep -q '^docker' "$T/log" && [ "$(cat "$T/etc/web-ftp-client"/encryption-key.from-appdata.* 2>/dev/null)" = fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 ] && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ]; then ok "two different keys: no start, both kept (old one staged next to the new)"; else bad "different keys: $(cat "$T/out" "$T/log")"; fi
+# a person decided for the key in /etc: the staged copy goes, the next start runs
+rm -f "$T/etc/web-ftp-client"/encryption-key.from-appdata.*
 chmod 775 "$D"
 if cli start && [ "$(stat -c %a "$D")" = 700 ] && grep -q "compose -f $T/img/docker-compose.yml.* start$" "$T/log"; then ok "a v0.1.0 folder (775) is tightened to 700 and used"; else bad "775 folder: $(stat -c %a "$D") $(cat "$T/out")"; fi
 rm -rf "$D" && mkdir -m 755 "$D" && touch "$D/.env"

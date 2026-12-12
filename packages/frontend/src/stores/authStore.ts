@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { setSessionKey } from '@/lib/sessionKey';
 
 export type AuthPhase = 'loading' | 'setup' | 'login' | 'ready' | 'unreachable';
 
@@ -13,7 +14,7 @@ interface AuthState {
   signedOut: () => void;
 }
 
-async function post(url: string, body: unknown): Promise<{ ok: boolean; status: number; error?: string; data?: { username?: string } }> {
+async function post(url: string, body: unknown): Promise<{ ok: boolean; status: number; error?: string; data?: { username?: string; sessionKey?: string } }> {
   const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try {
     return { ...(await res.json()), status: res.status };
@@ -41,6 +42,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     const r = await post('/api/auth/setup', { username, password, setupCode });
     if (r.status === 409) { await get().refresh(); return null; }  // created meanwhile (another tab): sign in
     if (!r.ok) return r.error ?? 'Setup failed';
+    setSessionKey(r.data?.sessionKey);
     set({ phase: 'ready', username: r.data?.username ?? username });
     return null;
   },
@@ -48,18 +50,22 @@ export const useAuthStore = create<AuthState>((set, get) => ({
   login: async (username, password) => {
     const r = await post('/api/auth/login', { username, password });
     if (!r.ok) return r.error ?? 'Sign-in failed';
+    setSessionKey(r.data?.sessionKey);
     set({ phase: 'ready', username: r.data?.username ?? username });
     return null;
   },
 
   logout: async () => {
     await post('/api/auth/logout', {}).catch(() => undefined);
+    setSessionKey(null);
     set({ phase: 'login', username: null });
   },
 
   changePassword: async (currentPassword, newPassword) => {
     const r = await post('/api/auth/password', { currentPassword, newPassword });
-    return r.ok ? null : (r.error ?? 'Password change failed');
+    if (!r.ok) return r.error ?? 'Password change failed';
+    setSessionKey(r.data?.sessionKey);   // the server ended every session, this browser got a fresh one
+    return null;
   },
 
   // Session gone (expired, signed out elsewhere, account reset): ask the server whether sign-in or setup is next.

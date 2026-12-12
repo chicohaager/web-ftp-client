@@ -47,6 +47,8 @@ with tempfile.TemporaryDirectory(prefix="wfc-e2e-") as tmp:
             page = browser.new_page(viewport={"width": 1280, "height": 800}, ignore_https_errors=True)
             errors = []
             page.on("pageerror", lambda e: errors.append(str(e)))
+            sockets = []
+            page.on("websocket", lambda ws: sockets.append(ws))
             page.goto(BASE)
             page.get_by_role("heading", name="Create your account").wait_for(timeout=10000)
             check(True, "first visit: setup page")
@@ -77,7 +79,24 @@ with tempfile.TemporaryDirectory(prefix="wfc-e2e-") as tmp:
             check(True, "right password: the app again")
             page.reload()
             page.get_by_role("button", name="Sign out").wait_for(timeout=10000)
-            check(True, "reload: still signed in (cookie)")
+            check(True, "reload: still signed in (cookie + key)")
+            key = page.evaluate("localStorage.getItem('wfc-session-key')")
+            check(isinstance(key, str) and len(key) >= 32, "session key kept in this origin's localStorage")
+            page.wait_for_timeout(1500)
+            live = [w for w in sockets if w.url.endswith("/ws") and not w.is_closed()]
+            check(len(live) >= 1, f"transfer WebSocket open with the key as subprotocol ({len(sockets)} opened, {len(live)} open)")
+            # the cookie alone — what another service on another port of this host receives — opens nothing:
+            # without the key (also a session from before the update) the browser lands on the sign-in page
+            page.evaluate("localStorage.removeItem('wfc-session-key')")
+            page.reload()
+            page.get_by_role("heading", name="Sign in").wait_for(timeout=10000)
+            check(True, "cookie without key: sign-in page")
+            page.screenshot(path=str(shots / "4-cookie-without-key.png"))
+            page.get_by_label("User name").fill("admin")
+            page.get_by_label("Password").fill("a long test password")
+            page.get_by_role("button", name="Sign in").click()
+            page.get_by_role("button", name="Sign out").wait_for(timeout=10000)
+            check(True, "sign in again: the app")
             check(not errors, f"no page errors {errors[:2]}")
             browser.close()
     except Exception as e:  # noqa: BLE001 - every failure is a test failure here

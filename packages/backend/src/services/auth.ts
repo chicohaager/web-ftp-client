@@ -11,6 +11,12 @@ import type { TLSSocket } from 'tls';
 // written to APP_DATA/setup-code (0600) and the log; `sudo web-ftp-client setup-code` prints it on ZimaOS.
 
 export const SESSION_COOKIE = 'wfc_session';
+// Cookies are not bound to a port: another HTTPS service under the same host name receives wfc_session too. So a
+// session also needs a key that only this origin holds: the sign-in answer hands it to the page, which keeps it in
+// localStorage (separate per origin, port included) and sends it as this header — on the WebSocket, where a page
+// cannot set headers, as subprotocol `wfc-key.<key>`. Only its hash is stored.
+export const SESSION_KEY_HEADER = 'x-wfc-key';
+const WS_KEY_PREFIX = 'wfc-key.';
 const SESSION_DAYS = 7;
 const MIN_PASSWORD = 10;
 const MAX_FIELD = 256;
@@ -36,6 +42,10 @@ function db() {
       expires_at INTEGER NOT NULL
     );
   `);
+  // sessions from before the key (v0.2.0) have none and are no longer valid: one sign-in after the update
+  if (!(d.prepare('PRAGMA table_info(sessions)').all() as { name: string }[]).some((c) => c.name === 'key_hash')) {
+    d.exec('ALTER TABLE sessions ADD COLUMN key_hash TEXT');
+  }
   return d;
 }
 
@@ -157,6 +167,22 @@ function sessionToken(header: string | undefined): string | null {
   return null;
 }
 
+function sessionKey(req: IncomingMessage): string | null {
+  const h = req.headers[SESSION_KEY_HEADER];
+  if (typeof h === 'string' && h) return h;
+  for (const p of String(req.headers['sec-websocket-protocol'] || '').split(',')) {
+    const v = p.trim();
+    if (v.startsWith(WS_KEY_PREFIX) && v.length > WS_KEY_PREFIX.length) return v.slice(WS_KEY_PREFIX.length);
+  }
+  return null;
+}
+
+// the WebSocket subprotocol that carries the key; the server must name it in its answer or the browser closes
+export function keyProtocol(protocols: Set<string>): string | false {
+  for (const p of protocols) if (p.startsWith(WS_KEY_PREFIX)) return p;
+  return false;
+}
+
 export function sessionTokenHash(req: IncomingMessage): string | null {
   const token = sessionToken(req.headers.cookie);
   return token ? tokenHash(token) : null;
@@ -164,11 +190,13 @@ export function sessionTokenHash(req: IncomingMessage): string | null {
 
 export function sessionUser(req: IncomingMessage): { id: number; username: string } | null {
   const token = sessionToken(req.headers.cookie);
-  if (!token) return null;
+  const key = sessionKey(req);
+  if (!token || !key) return null;
   const row = db().prepare(
-    'SELECT users.id AS id, users.username AS username, sessions.expires_at AS exp FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ?',
-  ).get(tokenHash(token)) as { id: number; username: string; exp: number } | undefined;
-  if (!row) return null;
+    'SELECT users.id AS id, users.username AS username, sessions.expires_at AS exp, sessions.key_hash AS kh FROM sessions JOIN users ON users.id = sessions.user_id WHERE token_hash = ?',
+  ).get(tokenHash(token)) as { id: number; username: string; exp: number; kh: string | null } | undefined;
+  if (!row || !row.kh) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(tokenHash(key), 'hex'), Buffer.from(row.kh, 'hex'))) return null;
   if (row.exp < Date.now()) {
     db().prepare('DELETE FROM sessions WHERE token_hash = ?').run(tokenHash(token));
     return null;
@@ -176,12 +204,14 @@ export function sessionUser(req: IncomingMessage): { id: number; username: strin
   return { id: row.id, username: row.username };
 }
 
-function startSession(req: Request, res: Response, userId: number): void {
+// returns the session key for the sign-in answer
+function startSession(req: Request, res: Response, userId: number): string {
   const token = crypto.randomBytes(32).toString('base64url');
+  const key = crypto.randomBytes(32).toString('base64url');
   const expires = Date.now() + SESSION_DAYS * 24 * 3600 * 1000;
   const d = db();
   d.prepare('DELETE FROM sessions WHERE expires_at < ?').run(Date.now());
-  d.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').run(tokenHash(token), userId, expires);
+  d.prepare('INSERT INTO sessions (token_hash, user_id, expires_at, key_hash) VALUES (?, ?, ?, ?)').run(tokenHash(token), userId, expires, tokenHash(key));
   res.cookie(SESSION_COOKIE, token, {
     httpOnly: true,
     sameSite: 'strict',
@@ -189,6 +219,7 @@ function startSession(req: Request, res: Response, userId: number): void {
     path: '/',
     maxAge: SESSION_DAYS * 24 * 3600 * 1000,
   });
+  return key;
 }
 
 // --- requests from another origin -------------------------------------------------------------------------
@@ -273,8 +304,8 @@ export function setup(req: Request, res: Response): void {
   fs.rmSync(setupCodeFile(), { force: true });
   setupCode = null;
   console.log('[AUTH] Account created');
-  startSession(req, res, Number(info.lastInsertRowid));
-  res.json({ ok: true, data: { username } });
+  const sessionKey = startSession(req, res, Number(info.lastInsertRowid));
+  res.json({ ok: true, data: { username, sessionKey } });
 }
 
 export function login(req: Request, res: Response): void {
@@ -294,8 +325,8 @@ export function login(req: Request, res: Response): void {
     return;
   }
   failures.delete(clientKey(req));
-  startSession(req, res, row!.id);
-  res.json({ ok: true, data: { username: row!.username } });
+  const sessionKey = startSession(req, res, row!.id);
+  res.json({ ok: true, data: { username: row!.username, sessionKey } });
 }
 
 export function logout(req: Request, res: Response): void {
@@ -327,8 +358,8 @@ export function changePassword(req: Request, res: Response): void {
   const d = db();
   d.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(next), user.id);
   d.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id); // signs out every other browser too
-  startSession(req, res, user.id);
+  const sessionKey = startSession(req, res, user.id);
   sessionsEnded();
   console.log('[AUTH] Password changed');
-  res.json({ ok: true });
+  res.json({ ok: true, data: { sessionKey } });
 }

@@ -55,6 +55,25 @@ it, saved connection passwords can no longer be decrypted after the update: ente
 them again in the bookmarks. `WEBUI_PORT` from that file no longer applies; the app
 listens on 8089.
 
+Updating from v0.2.0: the key that encrypts saved connection passwords moves out of
+the data folder to `/etc/web-ftp-client/encryption-key` (folder root-only, 0700;
+mounted read-only into the container). The data folder is a share and part of
+every backup of `/DATA` — with the key next to the database, a copy of the folder
+was enough to read every saved password. On the next `install` (the module's service
+runs it at every boot and after an update; `start` and `restart` leave the key where
+the running container reads it) the CLI first renames
+the old key into `/etc/web-ftp-client/` (as `encryption-key.from-appdata.<time>`;
+it never follows a symlink and never writes into the data folder), checks it
+there, and removes that copy only once the new file holds the same bytes. If both
+keys exist and differ, or the old one is not a key, the app does not start and the
+journal names both files: keep the one the saved passwords were made with (move it
+over `encryption-key`), remove the other. While such a copy is there, every start
+stops — no fresh key is made over saved passwords that still need it. A backup of `/DATA` alone no
+longer restores saved passwords: back up `/etc/web-ftp-client/encryption-key`
+separately (as root), or enter the passwords again after a restore. A key file put
+back by hand gets the container's owner and mode 0400 on the next `install`.
+Every browser signs in once after the update (sessions now need the key below).
+
 ## First visit: certificate, then the account
 
 Open the tile. It opens `https://<host>:8089`. The app uses a self-signed

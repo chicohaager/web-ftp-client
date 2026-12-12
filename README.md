@@ -58,6 +58,12 @@ Five wrong attempts from one address lock it for 15 minutes. Forgot the password
 packages/backend/dist/reset-account.js`, then restart the container) removes the
 account — saved connections stay — and the next start prints a new setup code.
 
+A session is the cookie **plus** a key the page keeps in its own `localStorage`
+and sends with every request (`X-WFC-Key`; on the WebSocket as subprotocol).
+Cookies reach every port of a host name, `localStorage` only this origin: another
+HTTPS service on the same host receives the cookie, but the cookie alone opens
+nothing.
+
 ### HTTPS
 
 The app speaks HTTPS on port 8089, so password, session cookie and files are
