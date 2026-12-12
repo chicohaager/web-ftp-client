@@ -62,12 +62,16 @@ if cli install && [ -d "$D" ] && [ "$(stat -c %a "$D")" = 700 ] && grep -q "^cho
 if grep -q "^docker .* compose -f $T/img/docker-compose.yml -f $T/img/compose.key.yml --project-directory $T/img up -d --build$" "$T/log"; then ok "install builds from the image folder, with the key override"; else bad "install compose call: $(cat "$T/log")"; fi
 K="$T/etc/web-ftp-client/encryption-key"
 if [ -f "$K" ] && [ "$(stat -c %a "$K")" = 400 ] && [ ! -e "$D/.encryption-key" ]; then ok "install makes the key outside the data folder (0400), none in it"; else bad "key file after install: $(ls -la "$K" "$D" 2>&1)"; fi
-# an update from v0.2.0: the key in the data folder moves out, the same bytes, before compose runs
+# an update from v0.2.0, restart before install: the running container is the old one (no key mount), so the key
+# stays where that container reads it; moving it now would make the old app write a second, fresh key
 rm -f "$K"; printf '%s' 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef > "$D/.encryption-key"
-if cli start && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ] && [ ! -e "$D/.encryption-key" ]; then ok "update: old key moved out of the data folder"; else bad "key move on start: $(cat "$T/out")"; fi
+if cli restart && [ ! -e "$K" ] && [ "$(cat "$D/.encryption-key")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ] && grep -q "compose -f $T/img/docker-compose.yml.* restart$" "$T/log"; then ok "restart before install: key left in the data folder for the old container"; else bad "restart moved the key: $(cat "$T/out") $(ls -la "$T/etc/web-ftp-client" 2>&1)"; fi
+if cli start && [ ! -e "$K" ] && [ -e "$D/.encryption-key" ]; then ok "start before install: key left in the data folder"; else bad "start moved the key: $(cat "$T/out")"; fi
+# install (compose up recreates the container with the key mount): the key moves out, the same bytes
+if cli install && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ] && [ ! -e "$D/.encryption-key" ]; then ok "update: old key moved out of the data folder"; else bad "key move on install: $(cat "$T/out")"; fi
 # two different keys: no start, nothing deleted
 printf '%s' fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 > "$D/.encryption-key"
-if ! cli start && ! grep -q '^docker' "$T/log" && [ "$(cat "$T/etc/web-ftp-client"/encryption-key.from-appdata.* 2>/dev/null)" = fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 ] && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ]; then ok "two different keys: no start, both kept (old one staged next to the new)"; else bad "different keys: $(cat "$T/out" "$T/log")"; fi
+if ! cli install && ! grep -q '^docker' "$T/log" && [ "$(cat "$T/etc/web-ftp-client"/encryption-key.from-appdata.* 2>/dev/null)" = fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 ] && [ "$(cat "$K")" = 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef ]; then ok "two different keys: no start, both kept (old one staged next to the new)"; else bad "different keys: $(cat "$T/out" "$T/log")"; fi
 # a person decided for the key in /etc: the staged copy goes, the next start runs
 rm -f "$T/etc/web-ftp-client"/encryption-key.from-appdata.*
 chmod 775 "$D"

@@ -50,6 +50,9 @@ if [ -e "$NEW" ] || [ -L "$NEW" ]; then
   { [ -f "$NEW" ] && [ ! -L "$NEW" ]; } || refuse "$NEW is not a regular file."
   new=$(tr -d ' \t\r\n' < "$NEW")
   is_key "$new" || refuse "$NEW does not hold a key (64 hex characters)."
+  # restored by hand (cp as root): the container user must read it, nobody else (as for a new file below)
+  chown "$OWNER:$OWNER" -- "$NEW"
+  chmod 400 -- "$NEW"
   if [ -n "$old" ]; then
     [ "$old" = "$new" ] || refuse "two different encryption keys: $NEW and the one from $OLD (now $STAGE)." \
       "The saved passwords belong to one of them. Both kept. Find out which one the database uses (INSTALL-ZPKG.md," \

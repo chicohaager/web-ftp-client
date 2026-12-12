@@ -51,7 +51,13 @@ prepare_data() {
   fi
   APPDATA_GUARD_UID="${DATA_UID}" APPDATA_GUARD_PATH_UID=0 /bin/sh "${GUARD}" --no-create "${APP_DIR}" \
     || { echo "Refusing to use ${APP_DIR} (see the message above)." >&2; exit 1; }
-  # after the folder check: an old key in APP_DIR moves to KEY_FILE (removed there only once the copy is the same)
+}
+
+# Only right before compose up, after the folder check: an old key in APP_DIR moves to KEY_FILE (removed there only
+# once the copy is the same). compose up recreates the container with the key mount (compose.key.yml). start and
+# restart reuse the container as it is; after a module update that is still the v0.2.0 one, which reads the key from
+# APP_DIR and would make a fresh one there if it were gone.
+prepare_key() {
   /bin/sh "${KEY_TOOL}" "${APP_DIR}/.encryption-key" "${KEY_FILE}" "${DATA_UID}" \
     || { echo "Encryption key not ready (see the message above); not starting." >&2; exit 1; }
 }
@@ -62,6 +68,9 @@ compose() {
 
 case "${1:-help}" in
   install|up|start|restart|reset-account) prepare_data ;;
+esac
+case "${1:-help}" in
+  install|up) prepare_key ;;
 esac
 
 case "${1:-help}" in

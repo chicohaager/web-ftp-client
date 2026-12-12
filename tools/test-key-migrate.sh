@@ -35,6 +35,10 @@ if [ "$(cat "$T/2/etc/encryption-key" 2>/dev/null)" != "$A" ]; then ok "two fres
 mkdir -p "$T/3/etc"; printf '%s\n' "$K2" > "$T/3/etc/k"; chmod 400 "$T/3/etc/k"
 rc=$(run "$T/3/app/.encryption-key" "$T/3/etc/k")
 if [ "$rc" = 0 ] && [ "$(cat "$T/3/etc/k")" = "$K2" ]; then ok "existing key file left as it is"; else bad "existing key changed (rc $rc)"; fi
+# 3b existing key file restored by hand (cp as root: 0644/0600): owner and mode set as for a new one, content kept
+chmod 600 "$T/3/etc/k"
+rc=$(run "$T/3/app/.encryption-key" "$T/3/etc/k")
+if [ "$rc" = 0 ] && [ "$(stat -c %a "$T/3/etc/k")" = 400 ] && [ "$(stat -c %u "$T/3/etc/k")" = "$U" ] && [ "$(cat "$T/3/etc/k")" = "$K2" ]; then ok "existing key file gets the container owner and 0400"; else bad "existing key file mode $(stat -c %a "$T/3/etc/k") (rc $rc: $(cat "$T/out"))"; fi
 
 # 4 both, same bytes (an earlier run stopped after the copy): old removed
 mkdir -p "$T/4/app" "$T/4/etc"; printf '%s' "$K1" > "$T/4/app/.encryption-key"; printf '%s\n' "$K1" > "$T/4/etc/k"
